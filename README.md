@@ -117,7 +117,7 @@ audits bundles it could never load, on machines without the RAM to load them. Th
 
 ## Origin
 
-Extracted from [osaurus-eval](https://github.com/rcfa), a benchmarking harness for local MLX models,
+Extracted from [osaurus-eval](https://github.com/cubiculum-ai), a benchmarking harness for local MLX models,
 where it exists because a broken bundle is indistinguishable from a bad model until you look: an
 index naming files that were never shipped fails only on loaders that trust it, and a dropped chat
 template scores fine on multiple choice while generation collapses. Both were found this way, in
