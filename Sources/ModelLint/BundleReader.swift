@@ -77,6 +77,7 @@ public enum BundleReader {
 
         var tensorsByFile: [String: Set<String>] = [:]
         for f in files { tensorsByFile[f] = (try? tensorNames(dir.appendingPathComponent(f))) ?? [] }
+        let nested = nestedModelWeights(in: dir)
 
         var indexedFiles: Set<String> = [], indexedTensors: Set<String> = [], missing: Set<String> = []
         var hasIndex = false
@@ -84,7 +85,8 @@ public enum BundleReader {
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let wm = obj["weight_map"] as? [String: String] {
             hasIndex = true
-            let named = Set(wm.values), present = Set(files)
+            // A nested file the index names is present, not missing.
+            let named = Set(wm.values), present = Set(files).union(nested)
             indexedFiles = named.intersection(present)
             indexedTensors = Set(wm.keys)
             missing = named.subtracting(present)
@@ -114,8 +116,37 @@ public enum BundleReader {
         return Read(id: id, dir: dir,
                     bundle: .init(files: files, indexedFiles: indexedFiles,
                                   indexedTensors: indexedTensors, tensorsByFile: tensorsByFile,
-                                  indexReferencesMissing: missing, hasIndex: hasIndex),
+                                  indexReferencesMissing: missing, hasIndex: hasIndex,
+                                  nestedModelWeights: nested),
                     kind: kind, hasChatTemplate: template, samplingKeys: sampling)
+    }
+
+    /// Paths, relative to `dir`, of the weight files below a subdirectory that has its own
+    /// `config.json`. The rule is vmlx's (`candidateShardURLs`), so this flags exactly what a loader
+    /// that scans subdirectories would merge into the model. Only DIRECTORIES are resolved: a Hugging
+    /// Face cache stores every file as a symlink into `blobs/`, and resolving the file itself would
+    /// lose its place in the bundle.
+    static func nestedModelWeights(in dir: URL) -> [String] {
+        let fm = FileManager.default
+        let base = dir.standardizedFileURL.resolvingSymlinksInPath()
+        guard let walk = fm.enumerator(at: dir, includingPropertiesForKeys: nil) else { return [] }
+        var out: [String] = []
+        for case let url as URL in walk where url.pathExtension == "safetensors" {
+            let parent = url.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+            guard parent.pathComponents.count > base.pathComponents.count,
+                  Array(parent.pathComponents.prefix(base.pathComponents.count)) == base.pathComponents
+            else { continue }
+            let subdirs = parent.pathComponents.dropFirst(base.pathComponents.count)
+            var d = base
+            for c in subdirs {
+                d.appendPathComponent(c, isDirectory: true)
+                if fm.fileExists(atPath: d.appendingPathComponent("config.json").path) {
+                    out.append((subdirs + [url.lastPathComponent]).joined(separator: "/"))
+                    break
+                }
+            }
+        }
+        return out.sorted()
     }
 
     /// Findings from the weight audit PLUS the configuration checks, which are gated on bundle kind.

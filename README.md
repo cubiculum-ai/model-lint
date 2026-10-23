@@ -47,6 +47,7 @@ healthy.
 | `missingChatTemplate` | MC scoring still works while generation fails, so the model looks selectively broken rather than mis-packaged. |
 | `missingSamplingDefaults` | Consumers fall back to generic settings instead of the author's published ones. |
 | `misalignedTensors` | Tensor offsets don't divide by their dtype width, so MLX can't mmap them and copies them into aligned buffers at load. The values are unaffected; the memory is not. |
+| `nestedModelBundle` | Another model's weights (a speculative drafter, a speech tokenizer) sit in a subdirectory with its own `config.json`, unnamed by the root index. A loader that scans subdirectories merges them into the main model, which then fails with unhandled keys. Report only: the layout is deliberate. |
 
 `misalignedTensors` is worth its own note, because it is invisible everywhere else. The bytes are
 correct, the model loads, and greedy decoding is bit-identical — so nothing about the OUTPUT reveals

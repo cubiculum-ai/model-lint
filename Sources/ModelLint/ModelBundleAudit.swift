@@ -37,16 +37,20 @@ public enum ModelBundleAudit {
         /// Files the index names that are absent from disk.
         public let indexReferencesMissing: Set<String>
         public let hasIndex: Bool
+        /// Weight files, as paths relative to the bundle, below a subdirectory that has its own
+        /// `config.json`: another model shipped inside this one, such as a speculative drafter.
+        public let nestedModelWeights: [String]
 
         public init(files: [String], indexedFiles: Set<String>, indexedTensors: Set<String>,
                     tensorsByFile: [String: Set<String>], indexReferencesMissing: Set<String>,
-                    hasIndex: Bool) {
+                    hasIndex: Bool, nestedModelWeights: [String] = []) {
             self.files = files
             self.indexedFiles = indexedFiles
             self.indexedTensors = indexedTensors
             self.tensorsByFile = tensorsByFile
             self.indexReferencesMissing = indexReferencesMissing
             self.hasIndex = hasIndex
+            self.nestedModelWeights = nestedModelWeights
         }
     }
 
@@ -120,13 +124,20 @@ public enum ModelBundleAudit {
             /// is the difference between usable and swapping. Mechanically repairable from the file
             /// itself, unlike a missing template, so `doctor` can fix it.
             case misalignedTensors
+            /// Another model's weights inside this bundle, below a subdirectory with its own
+            /// `config.json`, and not named by the root index. A loader that scans subdirectories
+            /// merges them into this model, which then fails to load with unhandled keys:
+            /// ThinkingCap-Qwen3.8-27B-MLX-4bit-DWQ's `mtp-drafter/` did exactly that in vmlx.
+            /// REPORT ONLY: the author put it there on purpose (a drafter, a speech tokenizer), and
+            /// runtimes that know the layout load it from its own directory.
+            case nestedModelBundle
         }
 
         public var severity: Severity {
             switch kind {
             case .staleDuplicateShard, .indexReferencesMissingFiles, .noIndex,
                  .misalignedTensors: return .fixable
-            case .unindexedUniqueData: return .keep
+            case .unindexedUniqueData, .nestedModelBundle: return .keep
             // Report-only: repairable in principle, but only from a SOURCE, so never by `doctor`.
             case .missingSamplingDefaults, .missingChatTemplate: return .keep
             case .healthy: return .info
@@ -142,6 +153,15 @@ public enum ModelBundleAudit {
 
     public static func audit(_ b: Bundle) -> [Finding] {
         var out: [Finding] = []
+
+        // Checked before the index: a single-file bundle needs no index, but a drafter beside it
+        // breaks a scanning loader all the same.
+        let nested = b.nestedModelWeights.filter { !b.indexedFiles.contains($0) }.sorted()
+        if !nested.isEmpty {
+            out.append(Finding(kind: .nestedModelBundle, files: nested,
+                               detail: "\(nested.count) weight file(s) of a separate model (its own "
+                               + "config.json) that the root index does not name"))
+        }
 
         if !b.hasIndex {
             if b.files.count > 1 {

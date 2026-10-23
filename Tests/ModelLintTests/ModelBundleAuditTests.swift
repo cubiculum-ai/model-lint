@@ -142,4 +142,80 @@ struct ModelBundleAuditTests {
                        indexed: ["model-00001-of-00001.safetensors": ["a"]])
         #expect(!ModelBundleAudit.audit(b).contains { $0.kind == .staleDuplicateShard })
     }
+
+    /// bottlecapai/ThinkingCap-Qwen3.8-27B-MLX-4bit-DWQ ships its MTP drafter as a separate model in
+    /// `mtp-drafter/`. vmlx's recursive shard scan merged it into the target, which then failed to
+    /// load with `Unhandled keys ["fc", "layers", "norm", …]`.
+    @Test("another model's weights inside the bundle are reported, KEEP, with or without a root index")
+    func nestedModelBundleIsReported() {
+        let indexed = ModelBundleAudit.Bundle(
+            files: ["model.safetensors"], indexedFiles: ["model.safetensors"], indexedTensors: ["a"],
+            tensorsByFile: ["model.safetensors": ["a"]], indexReferencesMissing: [], hasIndex: true,
+            nestedModelWeights: ["mtp-drafter/model.safetensors"])
+        let found = ModelBundleAudit.audit(indexed).first { $0.kind == .nestedModelBundle }
+        #expect(found?.files == ["mtp-drafter/model.safetensors"])
+        #expect(found?.severity == .keep)
+
+        // A single root file needs no index, but the drafter is just as much a hazard.
+        let single = ModelBundleAudit.Bundle(
+            files: ["model.safetensors"], indexedFiles: [], indexedTensors: [],
+            tensorsByFile: ["model.safetensors": ["a"]], indexReferencesMissing: [], hasIndex: false,
+            nestedModelWeights: ["mtp-drafter/model.safetensors"])
+        let audit = ModelBundleAudit.audit(single)
+        #expect(audit.map(\.kind) == [.nestedModelBundle], "and the bundle must not ALSO be called healthy")
+    }
+
+    /// Naming a nested file in the root index is a deliberate statement that it belongs to this model.
+    @Test("a nested weight file the root index names is not reported")
+    func indexedNestedWeightsAreFine() {
+        let b = ModelBundleAudit.Bundle(
+            files: ["model.safetensors"], indexedFiles: ["model.safetensors", "mtp-drafter/model.safetensors"],
+            indexedTensors: ["a", "fc.weight"], tensorsByFile: ["model.safetensors": ["a"]],
+            indexReferencesMissing: [], hasIndex: true, nestedModelWeights: ["mtp-drafter/model.safetensors"])
+        #expect(!ModelBundleAudit.audit(b).contains { $0.kind == .nestedModelBundle })
+    }
+
+    /// The reader applies vmlx's own rule: a file is another model's when ANY directory between it and
+    /// the bundle root has a `config.json`. A weights-only subdirectory is this model's.
+    @Test("the reader finds nested model weights the way a recursive loader would")
+    func readerFindsNestedModelWeights() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nested-\(UUID().uuidString)/org/model")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent().deletingLastPathComponent()) }
+        func touch(_ path: String, _ data: Data = Data()) throws {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        for path in ["config.json", "model.safetensors", "mtp-drafter/config.json",
+                     "mtp-drafter/model.safetensors", "weights/extra.safetensors",
+                     "drafters/config.json"] {
+            try touch(path)
+        }
+        // A Hugging Face cache stores every snapshot file as a symlink into `blobs/`, OUTSIDE the
+        // bundle. Resolving the file instead of its directory would lose its place in the bundle.
+        let blob = root.deletingLastPathComponent().appendingPathComponent("blob")
+        try Data().write(to: blob)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("drafters/b"),
+                                                withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent("drafters/b/model.safetensors"), withDestinationURL: blob)
+        try touch("model.safetensors.index.json", try JSONSerialization.data(withJSONObject: [
+            "weight_map": ["a": "model.safetensors"]]))
+
+        let read = try #require(BundleReader.read(root))
+        #expect(read.bundle.nestedModelWeights.sorted()
+                == ["drafters/b/model.safetensors", "mtp-drafter/model.safetensors"])
+        #expect(ModelBundleAudit.audit(read.bundle).first { $0.kind == .nestedModelBundle }?.files
+                == ["drafters/b/model.safetensors", "mtp-drafter/model.safetensors"])
+
+        // Once the index names a nested file, it is neither reported nor called missing.
+        try touch("model.safetensors.index.json", try JSONSerialization.data(withJSONObject: [
+            "weight_map": ["a": "model.safetensors", "fc.weight": "mtp-drafter/model.safetensors"]]))
+        let named = try #require(BundleReader.read(root))
+        #expect(named.bundle.indexReferencesMissing.isEmpty)
+        #expect(ModelBundleAudit.audit(named.bundle).first { $0.kind == .nestedModelBundle }?.files
+                == ["drafters/b/model.safetensors"])
+    }
 }

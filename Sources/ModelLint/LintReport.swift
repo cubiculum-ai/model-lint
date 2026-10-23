@@ -150,6 +150,7 @@ public enum ModelLint {
         case .missingSamplingDefaults: return "No sampling defaults in `generation_config.json`"
         case .missingChatTemplate: return "No chat template shipped"
         case .misalignedTensors: return "Tensors are not aligned for their dtype, forcing copies at load"
+        case .nestedModelBundle: return "Another model's weights sit inside this bundle"
         case .healthy: return "No issue"
         }
     }
@@ -215,6 +216,18 @@ public enum ModelLint {
             tensors packed back-to-back at arbitrary relative offsets. `model-doctor --apply` \
             repairs both in place, rewriting each shard with a padded header and 8-byte tensor \
             offsets — enough for every dtype, at a cost of at most 7 bytes per tensor.
+            """
+
+        case .nestedModelBundle:
+            return """
+            These weight files sit below a subdirectory with its own `config.json`, so they belong \
+            to a separate model, such as a speculative drafter or a speech tokenizer, and the root \
+            index does not name them. Runtimes that know this layout load the sub-model from its \
+            own directory and are unaffected. A loader that instead scans the bundle's \
+            subdirectories for weights merges them into this model, which then fails to load with \
+            unhandled keys such as `fc`, `layers` or `norm`.
+
+            \(list)\(more)
             """
 
         case .unindexedUniqueData, .healthy:
