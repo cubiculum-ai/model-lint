@@ -108,10 +108,18 @@ public enum BundleReader {
         let allTensors = tensorsByFile.values.reduce(into: Set<String>()) { $0.formUnion($1) }
         let kind = ModelBundleAudit.Kind.classify(modelID: id, configKeys: cfgKeys,
                                                   modelType: modelType, tensorNames: allTensors)
+        // A template can live in three files. `chat_template.json` is the one Hugging Face processors
+        // read, and vmlx loads it too (`JangLoader.resolveChatTemplateSidecarSubstitution`); a bundle
+        // that ships only that file, as mlx-community's Qwen3-ASR and Qwen3-ForcedAligner do, has a
+        // template, and calling it missing sends its maintainer after a defect that is not there.
+        func declaresTemplate(_ name: String) -> Bool {
+            fm.contents(atPath: dir.appendingPathComponent(name).path)
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["chat_template"] != nil
+        }
         let template = fm.fileExists(atPath: dir.appendingPathComponent("chat_template.jinja").path)
             || cfgKeys.contains("chat_template")
-            || (fm.contents(atPath: dir.appendingPathComponent("tokenizer_config.json").path)
-                    .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["chat_template"] != nil)
+            || declaresTemplate("tokenizer_config.json")
+            || declaresTemplate("chat_template.json")
 
         return Read(id: id, dir: dir,
                     bundle: .init(files: files, indexedFiles: indexedFiles,

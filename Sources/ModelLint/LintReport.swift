@@ -185,7 +185,8 @@ public enum ModelLint {
             """
         case .missingChatTemplate:
             return """
-            No `chat_template.jinja`, and none in `tokenizer_config.json`. Multiple-choice scoring \
+            No `chat_template.jinja`, and none in `tokenizer_config.json` or `chat_template.json`. \
+            Multiple-choice scoring \
             still works because it needs no template, so the model appears selectively broken rather \
             than mis-packaged. If the base model ships a customised template, the conversion appears \
             to have dropped it.
